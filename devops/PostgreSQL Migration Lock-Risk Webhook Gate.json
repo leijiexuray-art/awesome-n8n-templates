@@ -1,0 +1,146 @@
+{
+  "name": "PostgreSQL Migration Lock-Risk Webhook Gate",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## PostgreSQL Migration Lock-Risk Webhook Gate\n\nAudits incoming SQL migrations for production-blocking PostgreSQL locks (`CREATE INDEX` without `CONCURRENTLY`, `ALTER COLUMN TYPE` table rewrites, `SET NOT NULL` full scans, destructive `DROP`/`TRUNCATE`, and unbounded `UPDATE`/`DELETE`) and returns zero-downtime `safeMigrationSql` rewrites.\n\n- **Test instantly**: Click **Test workflow** (uses the built-in sample migration, no credentials or API keys required).\n- **CI/CD Webhook**: `POST` JSON `{\"sql\": \"...\"}` to the Webhook URL; returns HTTP `422` when `CRITICAL`/`HIGH` locks are detected or HTTP `200` when safe.",
+        "height": 240,
+        "width": 520
+      },
+      "id": "note-pg-lock-gate",
+      "name": "Sticky Note",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [0, -280]
+    },
+    {
+      "parameters": {},
+      "id": "manual-trigger-1",
+      "name": "When clicking 'Test workflow'",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [0, 0]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "postgres-migration-gate",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "webhook-trigger-1",
+      "name": "Migration Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [0, 180],
+      "webhookId": "postgres-migration-lock-gate"
+    },
+    {
+      "parameters": {
+        "language": "javaScript",
+        "jsCode": "const incoming = $input.first().json;\nconst bodySql = incoming?.body?.sql || incoming?.sql;\nconst sampleSql = [\n  \"CREATE INDEX idx_orders_customer_id ON orders(customer_id);\",\n  \"ALTER TABLE invoices ADD COLUMN tax_id text NOT NULL;\"\n].join(\"\\n\");\n\nreturn [{\n  json: {\n    sql: typeof bodySql === \"string\" && bodySql.trim() ? bodySql : sampleSql,\n    isWebhook: Boolean(incoming?.body || incoming?.headers)\n  }\n}];"
+      },
+      "id": "prepare-sql-1",
+      "name": "Normalize SQL Input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [240, 90]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://pricegate-tools.leijiexuray.workers.dev/api/sql",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ sql: $json.sql }) }}",
+        "options": {}
+      },
+      "id": "audit-sql-http-1",
+      "name": "Audit PostgreSQL Lock Risk",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [480, 90]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "cond-high-risk",
+              "leftValue": "={{ $json.riskLevel }}",
+              "rightValue": "SAFE",
+              "operator": {
+                "type": "string",
+                "operation": "notEquals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "if-blocking-lock-1",
+      "name": "Has Blocking Lock Risk?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [720, 90]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ gate: 'BLOCK', riskLevel: $json.riskLevel, riskScore: $json.riskScore, findingCount: $json.findingCount, findings: $json.findings, safeMigrationSql: $json.safeMigrationSql }) }}",
+        "options": {
+          "responseCode": 422
+        }
+      },
+      "id": "respond-block-1",
+      "name": "Respond 422 Block + Safe Rewrite",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [980, 0]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ gate: 'PASS', riskLevel: $json.riskLevel, riskScore: $json.riskScore, summary: $json.summary }) }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "respond-pass-1",
+      "name": "Respond 200 Safe",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [980, 180]
+    }
+  ],
+  "connections": {
+    "When clicking 'Test workflow'": {
+      "main": [[{ "node": "Normalize SQL Input", "type": "main", "index": 0 }]]
+    },
+    "Migration Webhook": {
+      "main": [[{ "node": "Normalize SQL Input", "type": "main", "index": 0 }]]
+    },
+    "Normalize SQL Input": {
+      "main": [[{ "node": "Audit PostgreSQL Lock Risk", "type": "main", "index": 0 }]]
+    },
+    "Audit PostgreSQL Lock Risk": {
+      "main": [[{ "node": "Has Blocking Lock Risk?", "type": "main", "index": 0 }]]
+    },
+    "Has Blocking Lock Risk?": {
+      "main": [
+        [{ "node": "Respond 422 Block + Safe Rewrite", "type": "main", "index": 0 }],
+        [{ "node": "Respond 200 Safe", "type": "main", "index": 0 }]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  }
+}
